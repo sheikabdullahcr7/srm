@@ -1,12 +1,14 @@
 import AccountsTable from "@/components/AccountsTable";
+import PageHeader from "@/components/PageHeader";
 
 export default function AccountsPage() {
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Accounts</h1>
-        <p className="text-gray-500 mt-1 text-sm sm:text-base">All your billed details in one place</p>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Records"
+        title="Accounts"
+        description="Every billed job in one place — search, update, print and export."
+      />
       <AccountsTable />
     </div>
   );

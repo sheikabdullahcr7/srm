@@ -1,12 +1,14 @@
 import BillingForm from "@/components/BillingForm";
+import PageHeader from "@/components/PageHeader";
 
 export default function BillingPage() {
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Create New Bill</h1>
-        <p className="text-gray-500 mt-1 text-sm sm:text-base">Fill in the details to create a new billing record</p>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Billing"
+        title="Create new bill"
+        description="Enter the service details, then save and print. Numbering is automatic unless you type your own bill number."
+      />
       <BillingForm />
     </div>
   );

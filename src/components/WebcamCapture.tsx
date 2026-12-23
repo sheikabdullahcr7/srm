@@ -19,7 +19,7 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [cameras, setCameras] = useState<CameraDevice[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("selected");
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
   const fileFallbackRef = useRef<HTMLInputElement>(null);
 
   const stopStream = useCallback(() => {
@@ -29,10 +29,13 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
     }
   }, []);
 
-  // Enumerate cameras on mount (needs permission first on some browsers)
-  const discoverCameras = useCallback(async () => {
+  /**
+   * Enumerate cameras (asking for permission first, because labels are only
+   * populated once it is granted) and return what was found so the caller can
+   * open the first one.
+   */
+  const discoverCameras = useCallback(async (): Promise<CameraDevice[]> => {
     try {
-      // Request permission first to get labels
       const tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       tempStream.getTracks().forEach((t) => t.stop());
 
@@ -41,7 +44,7 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
 
       if (videoDevices.length === 0) {
         setCameras([]);
-        return;
+        return [];
       }
 
       const mapped: CameraDevice[] = videoDevices.map((d, i) => ({
@@ -50,14 +53,13 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
       }));
 
       setCameras(mapped);
-
-      // Auto-select the first camera
-      if (mapped.length > 0) {
-        setSelectedDeviceId(mapped[0].device.deviceId);
-      }
+      // Keep a device the user already chose; otherwise preselect the first.
+      setSelectedDeviceId((prev) => (prev && mapped.some((c) => c.device.deviceId === prev) ? prev : mapped[0].device.deviceId));
+      return mapped;
     } catch {
-      // If permission denied, cameras will be empty
+      // Permission denied or no media devices — the caller falls back to upload
       setCameras([]);
+      return [];
     }
   }, []);
 
@@ -70,7 +72,7 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
     try {
       let stream: MediaStream;
 
-      if (deviceId && deviceId !== "selected") {
+      if (deviceId) {
         // Use specific device — no facingMode, just deviceId
         try {
           stream = await navigator.mediaDevices.getUserMedia({
@@ -130,27 +132,21 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
     }
   }, [stopStream, cameras.length, discoverCameras]);
 
-  // On mount: discover cameras, then start the first one
+  /*
+   * On mount, discover the cameras and open the first one.
+   *
+   * Starting the stream from the effect that watched `selectedDeviceId` used to
+   * require a "selected" placeholder value just to stop it firing before the
+   * device list arrived; opening the camera where the device is chosen (here and
+   * in the two switch handlers) removes the placeholder entirely.
+   */
   useEffect(() => {
     (async () => {
-      await discoverCameras();
+      const devices = await discoverCameras();
+      if (devices[0]) startCamera(devices[0].device.deviceId);
     })();
     return () => { stopStream(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // When cameras list updates and we have a selection, start the camera
-  useEffect(() => {
-    if (cameras.length > 0 && selectedDeviceId === "selected") {
-      setSelectedDeviceId(cameras[0].device.deviceId);
-    }
-  }, [cameras, selectedDeviceId]);
-
-  // Start camera when selectedDeviceId changes (after initial discovery)
-  useEffect(() => {
-    if (selectedDeviceId && selectedDeviceId !== "selected") {
-      startCamera(selectedDeviceId);
-    }
-  }, [selectedDeviceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCapture = () => {
     const video = videoRef.current;
@@ -179,6 +175,7 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
   const handleCameraSwitch = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newId = e.target.value;
     setSelectedDeviceId(newId);
+    startCamera(newId);
   };
 
   const handleFileFallback = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -317,7 +314,9 @@ export default function WebcamCapture({ onCapture, onClose }: WebcamCaptureProps
               onClick={() => {
                 const currentIdx = cameras.findIndex((c) => c.device.deviceId === selectedDeviceId);
                 const nextIdx = (currentIdx + 1) % cameras.length;
-                setSelectedDeviceId(cameras[nextIdx].device.deviceId);
+                const nextId = cameras[nextIdx].device.deviceId;
+                setSelectedDeviceId(nextId);
+                startCamera(nextId);
               }}
               className="w-12 h-12 flex items-center justify-center rounded-full bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors"
               title={`Switch camera (current: ${selectedLabel})`}

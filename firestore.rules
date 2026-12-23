@@ -1,0 +1,79 @@
+rules_version = '2';
+
+// ═════════════════════════════════════════════════════════════════════════════
+// SRM BillBook — Firestore security rules
+//
+// WHY THIS FILE EXISTS
+// --------------------
+// On 2026-09-25 the live database was world-readable. The Firebase web API key
+// is not a secret — it ships inside the site's JavaScript — so with no login
+// token at all, two plain GETs returned HTTP 200 and real data:
+//
+//   .../documents/billings?pageSize=2   → 200 + documents (customer names,
+//                                          phone numbers, IMEIs, photos)
+//   .../documents/users?pageSize=3      → 200 + documents (every staff email
+//                                          and role)
+//
+// The sign-in screen was therefore decoration: anyone who viewed source could
+// read (and, with the default-allow rules that usually accompany this, modify
+// or delete) the entire shop's records. No amount of client-side code can fix
+// that — it has to be enforced here.
+//
+// DEPLOY
+//   firebase deploy --only firestore:rules
+// THEN VERIFY (both must now return 403 without a token):
+//   curl ".../documents/billings?pageSize=2&key=<web api key>"
+//   curl ".../documents/users?pageSize=3&key=<web api key>"
+// ═════════════════════════════════════════════════════════════════════════════
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // The admin flag lives on the user's own profile document, which is the
+    // single source of truth — a client cannot claim admin without it, because
+    // only an admin is allowed to write a profile (see the users block).
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    match /users/{uid} {
+      // Staff Management and the "Technician" dropdown both list accounts, so
+      // every signed-in user needs to read this collection. (Tighten to
+      // isAdmin() if colleague emails should not be visible to staff.)
+      allow read: if signedIn();
+
+      // A brand-new sign-in creates its own profile — but only ever as staff.
+      // Never let a client hand itself the admin role; promote the owner from
+      // the Firebase console instead (Authentication → the account → users doc).
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'staff';
+
+      allow update, delete: if isAdmin();
+    }
+
+    // Bills and orders are the daily working set. Every signed-in user needs to
+    // read, create and update them: billing, delivery dates, payments and status
+    // changes all write here, and the app itself only offers delete to admins.
+    match /billings/{billingId} {
+      allow read, create, update: if signedIn();
+      allow delete: if isAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow read, create, update: if signedIn();
+      allow delete: if isAdmin();
+    }
+
+    // Nothing else is reachable (default-deny, stated explicitly).
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

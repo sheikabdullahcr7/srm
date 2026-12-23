@@ -1,14 +1,20 @@
-export type BillingStatus = "pending" | "ongoing" | "completed" | "returned";
+export type BillingStatus = "pending" | "ongoing" | "completed" | "delivered" | "returned";
 
 export const BILLING_STATUS_OPTIONS: { value: BillingStatus; label: string; color: string; bgColor: string; dotColor: string }[] = [
   { value: "pending", label: "Pending", color: "text-amber-700", bgColor: "bg-amber-50 border-amber-200", dotColor: "bg-amber-500" },
   { value: "ongoing", label: "Ongoing", color: "text-blue-700", bgColor: "bg-blue-50 border-blue-200", dotColor: "bg-blue-500" },
   { value: "completed", label: "Completed", color: "text-green-700", bgColor: "bg-green-50 border-green-200", dotColor: "bg-green-500" },
+  { value: "delivered", label: "Delivered", color: "text-violet-700", bgColor: "bg-violet-50 border-violet-200", dotColor: "bg-violet-500" },
   { value: "returned", label: "Returned", color: "text-red-700", bgColor: "bg-red-50 border-red-200", dotColor: "bg-red-500" },
 ];
 
 export function getStatusConfig(status: BillingStatus) {
   return BILLING_STATUS_OPTIONS.find((o) => o.value === status) || BILLING_STATUS_OPTIONS[0];
+}
+
+/** Label for a status value, tolerating legacy/unknown values (e.g. "pending") */
+export function statusLabel(status: BillingStatus | string | undefined): string {
+  return getStatusConfig((status || "pending") as BillingStatus).label;
 }
 
 /** Get totalAmount — the original fixed bill amount */

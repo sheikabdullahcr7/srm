@@ -39,6 +39,7 @@ export function downloadAccountsPDF(
     dark:      [50, 50, 60] as [number, number, number],
     muted:     [120, 120, 140] as [number, number, number],
     green:     [22, 163, 74] as [number, number, number],
+    violet:    [109, 40, 217] as [number, number, number],
     blue:      [37, 99, 235] as [number, number, number],
     amber:     [217, 119, 6] as [number, number, number],
     lightBg:   [245, 245, 252] as [number, number, number],
@@ -50,12 +51,20 @@ export function downloadAccountsPDF(
   };
 
   // ── Summary calculations ──
-  const totalRevenue = records.reduce((s, r) => s + getTotal(r), 0);
-  const totalAdvance = records.reduce((s, r) => s + r.advance - Number(r.returnedAmount || 0), 0);
-  const totalBalance = records.reduce((s, r) => s + r.balance, 0);
-  const totalReturned = records.reduce((s, r) => s + Number(r.returnedAmount || 0), 0);
+  // Net of refunds, so the summary cards match the dashboard and add up:
+  // total / expense = advance + balance.
+  const totalExpense = records.reduce(
+    (s, r) => s + getTotal(r) - Number(r.returnedAmount || 0),
+    0
+  );
+  const totalAdvance = records.reduce(
+    (s, r) => s + Number(r.advance || 0) - Number(r.returnedAmount || 0),
+    0
+  );
+  const totalBalance = records.reduce((s, r) => s + Number(r.balance || 0), 0);
   const totalPaid = totalAdvance;
   const completedCount = records.filter((r) => r.status === "completed").length;
+  const deliveredCount = records.filter((r) => r.status === "delivered").length;
   const ongoingCount = records.filter((r) => r.status === "ongoing").length;
   const pendingCount = records.filter((r) => (r.status || "pending") === "pending").length;
 
@@ -126,7 +135,7 @@ export function downloadAccountsPDF(
 
   const cards: { label: string; value: string; fg: [number, number, number]; bg: [number, number, number] }[] = [
     { label: "TOTAL BILLS", value: String(records.length), fg: C.primary, bg: C.cardBg },
-    { label: "REVENUE",     value: fmt(totalRevenue),      fg: C.green,  bg: C.greenBg },
+    { label: "TOTAL / EXPENSE", value: fmt(totalExpense),  fg: C.green,  bg: C.greenBg },
     { label: "ADVANCE",     value: fmt(totalAdvance),      fg: C.blue,   bg: C.blueBg },
     { label: "PAID",        value: fmt(totalPaid),         fg: C.green,  bg: C.greenBg },
     { label: "BALANCE",     value: fmt(totalBalance),      fg: C.amber,  bg: C.amberBg },
@@ -164,6 +173,7 @@ export function downloadAccountsPDF(
   doc.setFontSize(7);
   const statusParts: string[] = [];
   if (completedCount > 0) statusParts.push(completedCount + " completed");
+  if (deliveredCount > 0) statusParts.push(deliveredCount + " delivered");
   if (ongoingCount > 0) statusParts.push(ongoingCount + " ongoing");
   if (pendingCount > 0) statusParts.push(pendingCount + " pending");
   doc.text("Status: " + (statusParts.join("  |  ") || "No records"), MX, y + 2);
@@ -173,23 +183,18 @@ export function downloadAccountsPDF(
   // ══════════════════════════════════════════════
   // TABLE
   // ══════════════════════════════════════════════
-  // Column widths must sum to ≤ (pw - 2*MX) = 269mm
-  const colW = {
-    num:    9,
-    bill:   22,
-    product:35,
-    cat:    20,
-    cust:   30,
-    phone:  24,
-    status: 20,
-    start:  22,
-    end:    22,
-    adv:    22,
-    paid:   22,
-    total:  23,
-    // sum = 271 → let me adjust
-  };
-  // Adjusted to fit 269mm exactly
+  /*
+   * Column widths. `cellWidth` is the FULL column width — padding is drawn
+   * inside it — so these must simply sum to ≤ (pw - 2*MX) = 269mm.
+   *
+   *    7 + 18 + 30 + 24 + 22 + 18 + 20 + 28 + 20 + 20 + 22 = 229mm  ✔
+   *
+   * Do not “fix” autotable's “N units width could not fit page” console line by
+   * shrinking these: in this version it means the opposite. Every column has a
+   * fixed cellWidth, so autotable cannot stretch the table to the page and
+   * reports the leftover space (269 - 229 = 40). It is unused width, not clipped
+   * content.
+   */
   const cols = [
     { key: "num",     w: 7  },
     { key: "bill",    w: 18 },
@@ -202,7 +207,7 @@ export function downloadAccountsPDF(
     { key: "adv",     w: 20 },
     { key: "paid",    w: 20 },
     { key: "total",   w: 22 },
-    // sum = 221, fits well within 269mm
+    // sum = 229mm
   ];
 
   const head = [[
@@ -213,14 +218,15 @@ export function downloadAccountsPDF(
   const body = records.map((r, i) => [
     String(i + 1),
     r.billingName || "—",
-    r.product + (r.category === "Mobile" && r.imeiNumber ? " [" + r.imeiNumber + "]" : ""),
+    (r.product || "—") +
+      (r.category === "Mobile" && r.imeiNumber ? " [" + r.imeiNumber + "]" : ""),
     r.customerName || "—",
     r.customerNumber || "—",
     (r.status || "pending").charAt(0).toUpperCase() + (r.status || "pending").slice(1),
     fmtDate(r.startDate),
     fmtDate(r.deliveryDate || ""),
-    fmt(r.advance - Number(r.returnedAmount || 0)),
-    fmt(r.advance - Number(r.returnedAmount || 0)),
+    fmt(Number(r.advance || 0) - Number(r.returnedAmount || 0)),
+    fmt(Number(r.advance || 0) - Number(r.returnedAmount || 0)),
     fmt(getTotal(r)),
   ]);
 
@@ -263,7 +269,9 @@ export function downloadAccountsPDF(
       8:  { halign: "center", cellWidth: cols[8].w },
       9:  { halign: "right", cellWidth: cols[9].w },
       10: { halign: "right", cellWidth: cols[10].w },
-      11: { halign: "right", cellWidth: cols[11].w },
+      // No index 11: `cols` holds 11 entries (0-10), and reading cols[11].w here
+      // threw "Cannot read properties of undefined" on every click of Download
+      // PDF, so the report never generated at all.
     },
     didParseCell: (data) => {
       // Status coloring
@@ -271,6 +279,9 @@ export function downloadAccountsPDF(
         const val = String(data.cell.raw).toLowerCase();
         if (val === "completed") {
           data.cell.styles.textColor = C.green;
+          data.cell.styles.fontStyle = "bold";
+        } else if (val === "delivered") {
+          data.cell.styles.textColor = C.violet;
           data.cell.styles.fontStyle = "bold";
         } else if (val === "ongoing") {
           data.cell.styles.textColor = C.blue;
@@ -280,12 +291,13 @@ export function downloadAccountsPDF(
           data.cell.styles.fontStyle = "bold";
         }
       }
-      // Bold total column
-      if (data.section === "body" && data.column.index === 11) {
+      // Bold total column (index 10 — it was 11, left over from an older
+      // 12-column layout, so the total never actually rendered bold)
+      if (data.section === "body" && data.column.index === 10) {
         data.cell.styles.fontStyle = "bold";
       }
-      // Right-align currency cells
-      if (data.section === "body" && [9, 10, 11].includes(data.column.index)) {
+      // Right-align the three currency cells (Advance 8, Paid 9, Total 10)
+      if (data.section === "body" && [8, 9, 10].includes(data.column.index)) {
         data.cell.styles.halign = "right";
       }
     },
@@ -344,7 +356,7 @@ export function downloadAccountsPDF(
   const rightItems = [
     { label: "Advance:", value: fmt(totalAdvance) },
     { label: "Paid:",    value: fmt(totalPaid) },
-    { label: "Total / Expense:",   value: fmt(totalRevenue) },
+    { label: "Total / Expense:",   value: fmt(totalExpense) },
   ];
 
   // Measure and position from right edge

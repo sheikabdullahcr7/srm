@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { Html5Qrcode as Html5QrcodeInstance } from "html5-qrcode";
 
 interface BarcodeScannerProps {
   onScan: (decodedText: string) => void;
@@ -11,8 +12,22 @@ export default function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps)
   const scannerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(true);
-  const scannerInstanceRef = useRef<any>(null);
+  const scannerInstanceRef = useRef<Html5QrcodeInstance | null>(null);
   const isRunningRef = useRef(false);
+
+  /*
+   * The parent hands over a fresh closure on every render, so these live in
+   * refs and the effect below runs exactly once per mount. With `onScan` and
+   * `onClose` in the dependency array, any parent re-render — a message being
+   * set, an image finishing its compression, a keystroke — tore the camera down
+   * and started it again, which made the viewfinder flicker.
+   */
+  const onScanRef = useRef(onScan);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onScanRef.current = onScan;
+    onCloseRef.current = onClose;
+  }, [onScan, onClose]);
 
   useEffect(() => {
     let mounted = true;
@@ -35,21 +50,19 @@ export default function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps)
             qrbox: { width: 250, height: 250 },
           },
           (decodedText: string) => {
-            if (mounted) {
-              onScan(decodedText);
-              isRunningRef.current = false;
-              try {
-                scanner.stop().catch(() => {});
-              } catch (e) {}
-              onClose();
-            }
+            if (!mounted) return;
+            isRunningRef.current = false;
+            scanner.stop().catch(() => {});
+            onScanRef.current(decodedText);
+            onCloseRef.current();
           },
-          () => {} // Ignore errors during scanning
+          () => {} // Ignore per-frame decode failures
         );
         isRunningRef.current = true;
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (mounted) {
-          setError(err.message || "Failed to start camera. Please check permissions.");
+          const message = err instanceof Error ? err.message : "";
+          setError(message || "Failed to start camera. Please check permissions.");
           setScanning(false);
         }
       }
@@ -59,20 +72,23 @@ export default function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps)
 
     return () => {
       mounted = false;
+      const scanner = scannerInstanceRef.current;
+      scannerInstanceRef.current = null;
+      if (!scanner) return;
+      const wasRunning = isRunningRef.current;
+      isRunningRef.current = false;
+      // clear() throws while start() is still resolving, and stop() throws when
+      // the scanner is already stopped — both are expected on a quick unmount.
       try {
-        if (scannerInstanceRef.current && isRunningRef.current) {
-          scannerInstanceRef.current.stop().catch(() => {});
+        if (wasRunning) {
+          scanner.stop().catch(() => {});
         }
-        if (scannerInstanceRef.current) {
-          scannerInstanceRef.current.clear().catch(() => {});
-          scannerInstanceRef.current = null;
-          isRunningRef.current = false;
-        }
-      } catch (e) {
+        scanner.clear();
+      } catch {
         // Ignore cleanup errors
       }
     };
-  }, [onScan, onClose]);
+  }, []);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">

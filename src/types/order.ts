@@ -1,3 +1,5 @@
+import { todayISO } from "@/lib/date";
+
 export type OrderStatus = "pending" | "ordered" | "delivered" | "cancelled";
 
 export const ORDER_STATUS_OPTIONS: { value: OrderStatus; label: string; color: string; bgColor: string; dotColor: string }[] = [
@@ -101,7 +103,7 @@ export function getInitialOrderFormData(): OrderFormData {
     customerName: "",
     customerNumber: "",
     description: "",
-    orderedDate: new Date().toISOString().split("T")[0],
+    orderedDate: todayISO(),
     expectedDeliveryDate: "",
     deliveredDate: "",
     status: "pending",

@@ -10,11 +10,10 @@ import {
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
   signOut,
   User,
 } from "firebase/auth";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, limit, query, setDoc } from "firebase/firestore";
 import { auth, db } from "./firebase";
 
 export type UserRole = "admin" | "staff";
@@ -41,16 +40,26 @@ export function useAuth() {
   return useContext(AuthContext);
 }
 
-async function fetchUserRole(uid: string): Promise<UserRole> {
+/**
+ * Is there already at least one user profile?
+ *
+ * Only the very first account is allowed to bootstrap itself as an admin. The
+ * old rule — “no profile document means admin” — meant that a staff member
+ * whose profile had been deleted from Staff Management silently came back as an
+ * admin the next time they signed in, because their Firebase Auth account (which
+ * the browser cannot delete) was still valid.
+ *
+ * If the profile list cannot be read we cannot prove this is the first account,
+ * so the profile is created as staff: the owner can always promote themselves
+ * from the Firebase console, whereas a stray admin cannot be un-granted.
+ */
+async function hasAnyUserProfile(): Promise<boolean> {
   try {
-    const snap = await getDoc(doc(db, "users", uid));
-    if (snap.exists()) {
-      const data = snap.data();
-      return (data.role as UserRole) || "staff";
-    }
-    return "staff";
-  } catch {
-    return "staff";
+    const snap = await getDocs(query(collection(db, "users"), limit(1)));
+    return !snap.empty;
+  } catch (error) {
+    console.error("Could not check the user list:", error);
+    return true;
   }
 }
 
@@ -62,24 +71,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
-      if (firebaseUser) {
-        // Check if user doc exists — create as admin if first login
-        const snap = await getDoc(doc(db, "users", firebaseUser.uid));
-        if (snap.exists()) {
-          const data = snap.data();
-          setRole((data.role as UserRole) || "staff");
+      try {
+        if (firebaseUser) {
+          const snap = await getDoc(doc(db, "users", firebaseUser.uid));
+          if (snap.exists()) {
+            setRole((snap.data().role as UserRole) || "staff");
+          } else {
+            const role: UserRole = (await hasAnyUserProfile()) ? "staff" : "admin";
+            await setDoc(doc(db, "users", firebaseUser.uid), {
+              email: firebaseUser.email,
+              role,
+              createdAt: new Date().toISOString(),
+            });
+            setRole(role);
+          }
         } else {
-          await setDoc(doc(db, "users", firebaseUser.uid), {
-            email: firebaseUser.email,
-            role: "admin",
-            createdAt: new Date().toISOString(),
-          });
-          setRole("admin");
+          setRole("staff");
         }
-      } else {
+      } catch (error) {
+        // A rules denial or an offline device must never leave the app parked on
+        // the “Loading...” screen: fall back to the least privileged role.
+        console.error("Could not resolve the user role:", error);
         setRole("staff");
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     });
     return () => unsubscribe();
   }, []);

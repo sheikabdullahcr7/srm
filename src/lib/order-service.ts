@@ -8,32 +8,71 @@ import {
   deleteDoc,
   query,
   orderBy,
-  getCountFromServer,
 } from "firebase/firestore";
 import { db } from "./firebase";
 import { OrderRecord, OrderFormData, OrderStatus } from "@/types/order";
 
 const COLLECTION_NAME = "orders";
+const NUMBER_PREFIX = "OR-";
 
-// Get next auto-generated order number: OR-001, OR-002, ...
-export async function getNextOrderNumber(): Promise<string> {
-  const snapshot = await getCountFromServer(collection(db, COLLECTION_NAME));
-  const count = snapshot.data().count;
-  return `OR-${String(count + 1).padStart(4, "0")}`;
+/**
+ * Every order number already in use, plus the highest numeric suffix. Read
+ * instead of counted: a count-derived number is only unique while nothing is
+ * ever deleted, so deleting OR-0002 of three orders would hand out OR-0003 again.
+ */
+async function readOrderNumbers(): Promise<{ numbers: Set<string>; highest: number }> {
+  const snapshot = await getDocs(collection(db, COLLECTION_NAME));
+  const numbers = new Set<string>();
+  let highest = 0;
+
+  snapshot.forEach((snap) => {
+    const name = String(snap.data().orderNumber ?? "").trim();
+    if (!name) return;
+    numbers.add(name);
+    const match = /^OR-(\d+)$/.exec(name);
+    if (match) highest = Math.max(highest, Number(match[1]));
+  });
+
+  return { numbers, highest };
 }
 
-// Create a new order record
-export async function createOrder(data: OrderFormData): Promise<string> {
-  const orderNumber = await getNextOrderNumber();
+function orderNumber(value: number): string {
+  return `${NUMBER_PREFIX}${String(value).padStart(4, "0")}`;
+}
+
+// Get next auto-generated order number: OR-0001, OR-0002, ...
+export async function getNextOrderNumber(): Promise<string> {
+  const { highest } = await readOrderNumbers();
+  return orderNumber(highest + 1);
+}
+
+/**
+ * Create a new order, assigning the number here so the number the caller shows
+ * the operator is the number that was actually stored — and never a duplicate.
+ */
+export async function createOrder(
+  data: OrderFormData,
+  preferredNumber?: string
+): Promise<{ id: string; orderNumber: string }> {
+  const { numbers, highest } = await readOrderNumbers();
+  const wanted = String(preferredNumber ?? "").trim();
+
+  let orderNumberValue = wanted && !numbers.has(wanted) ? wanted : "";
+  if (!orderNumberValue) {
+    let next = highest + 1;
+    while (numbers.has(orderNumber(next))) next += 1;
+    orderNumberValue = orderNumber(next);
+  }
+
   const now = new Date().toISOString();
   const docRef = await addDoc(collection(db, COLLECTION_NAME), {
     ...data,
-    orderNumber,
+    orderNumber: orderNumberValue,
     status: (data.status || "pending") as OrderStatus,
     createdAt: now,
     updatedAt: now,
   });
-  return docRef.id;
+  return { id: docRef.id, orderNumber: orderNumberValue };
 }
 
 // Get all order records

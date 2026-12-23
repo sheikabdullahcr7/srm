@@ -14,8 +14,7 @@ import {
   orderRecordToFormData,
   validateOrder,
 } from "@/types/order";
-
-const today = () => new Date().toISOString().split("T")[0];
+import { todayISO } from "@/lib/date";
 
 interface OrderFormProps {
   /** When provided, the form renders as an edit modal for this order. */
@@ -55,7 +54,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
   const handleStatusChange = (status: OrderStatus) => {
     const next = { ...form, status };
     if (status === "delivered" && !next.deliveredDate) {
-      next.deliveredDate = today();
+      next.deliveredDate = todayISO();
     } else if (status !== "delivered") {
       // Only a delivered item may carry a delivered date
       next.deliveredDate = "";
@@ -87,15 +86,18 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
         setMessage({ type: "success", text: "Order updated successfully." });
         onSaved?.(updated);
       } else {
-        const id = await createOrder(form);
+        // The number is assigned by createOrder and echoed back, so the ID shown
+        // here is the one that was really stored — passing the prefetched number
+        // straight through could disagree with Firestore if it had been taken.
+        const { id, orderNumber } = await createOrder(form, nextOrderNumber);
         const created: OrderRecord = {
           id,
-          orderNumber: nextOrderNumber,
+          orderNumber,
           ...form,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
-        setMessage({ type: "success", text: `Order ${nextOrderNumber} created successfully!` });
+        setMessage({ type: "success", text: `Order ${orderNumber} created successfully!` });
         onSaved?.(created);
 
         // Reset the form so another order can be added
@@ -116,16 +118,14 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
   };
 
   const inputClass = (field: keyof OrderFormErrors | "") =>
-    `w-full px-3 py-2 bg-gray-50 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none ${
-      field && errors[field] ? "border-red-300" : "border-gray-200"
-    }`;
+    `input-field ${field && errors[field] ? "border-red-300" : ""}`;
 
   const fields = (
     <div className="space-y-4">
       {/* Customer details */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
-          <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+          <label className="field-label">
             Customer Name <span className="text-gray-400">(optional)</span>
           </label>
           <input
@@ -137,7 +137,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+          <label className="field-label">
             Phone Number <span className="text-gray-400">(optional)</span>
           </label>
           <input
@@ -153,7 +153,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
       {/* Item name */}
       <div>
-        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+        <label className="field-label">
           Spare Item Name <span className="text-red-500">*</span>
         </label>
         <input
@@ -168,7 +168,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
       {/* Description */}
       <div>
-        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+        <label className="field-label">
           Description <span className="text-red-500">*</span>
         </label>
         <textarea
@@ -184,7 +184,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
       {/* Ordered date */}
       <div>
-        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+        <label className="field-label">
           Ordered Date <span className="text-red-500">*</span>
         </label>
         <input
@@ -199,7 +199,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
       {/* Expected delivery date */}
       <div>
-        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+        <label className="field-label">
           Expected Delivery Date <span className="text-gray-400">(optional)</span>
         </label>
         <input
@@ -216,7 +216,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
       {/* Delivered date */}
       <div>
-        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+        <label className="field-label">
           Delivered Date <span className="text-gray-400">(only when delivered)</span>
         </label>
         <input
@@ -231,7 +231,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
       {/* Status */}
       <div>
-        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+        <label className="field-label">
           Status
         </label>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -261,7 +261,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
       {/* Remarks */}
       <div>
-        <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+        <label className="field-label">
           Remarks / Notes <span className="text-gray-400">(optional)</span>
         </label>
         <textarea
@@ -290,10 +290,10 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
   /* ── Edit mode: modal overlay ── */
   if (isEdit && order) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onCancel} />
-        <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-          <div className="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-2xl">
+      <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+        <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm" onClick={onCancel} />
+        <div className="relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
+          <div className="sticky top-0 z-10 flex items-center justify-between rounded-t-2xl border-b border-slate-100 bg-white px-5 py-4">
             <div>
               <h3 className="text-lg font-bold text-gray-900">Edit Order</h3>
               <p className="text-xs text-gray-400">{order.orderNumber} • {order.itemName}</p>
@@ -314,7 +314,7 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
             {fields}
           </div>
 
-          <div className="sticky bottom-0 bg-white border-t border-gray-100 px-6 py-4 flex gap-3 rounded-b-2xl">
+          <div className="sticky bottom-0 flex gap-3 rounded-b-2xl border-t border-slate-100 bg-white px-5 py-4">
             <button onClick={onCancel} disabled={loading}
               className="flex-1 py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-xl transition-colors disabled:opacity-50 text-sm">
               Cancel
@@ -336,15 +336,15 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
 
   /* ── Create mode: full page card ── */
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 sm:p-8">
-      <div className="flex items-center justify-between mb-6">
+    <div className="app-card p-5 sm:p-7">
+      <div className="mb-6 flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-gray-900">Order Details</h2>
-          <p className="text-xs text-gray-400 mt-0.5">Fields marked with * are required</p>
+          <h2 className="text-[15px] font-semibold text-slate-900">Order details</h2>
+          <p className="mt-0.5 text-[12px] text-slate-500">Fields marked * are required</p>
         </div>
         <div className="text-right">
-          <p className="text-[10px] text-gray-400 uppercase tracking-wider">Order ID</p>
-          <p className="text-sm font-bold text-indigo-600">{nextOrderNumber}</p>
+          <p className="font-mono text-[12.5px] font-semibold text-indigo-600">{nextOrderNumber}</p>
+          <p className="mt-0.5 text-[10px] uppercase tracking-wider text-slate-400">Next order ID</p>
         </div>
       </div>
 
@@ -368,14 +368,14 @@ export default function OrderForm({ order, onCancel, onSaved }: OrderFormProps) 
       <div className="mt-6 flex gap-3">
         <Link
           href="/orders"
-          className="flex-1 py-3 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-xl transition-colors text-sm text-center"
+          className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-3 text-center text-[13px] font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
         >
           Cancel
         </Link>
         <button
           onClick={handleSubmit}
           disabled={loading}
-          className="flex-1 py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl shadow-md transition-all disabled:opacity-50 flex items-center justify-center gap-2 text-sm"
+          className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-[13px] font-semibold text-white shadow-sm shadow-indigo-200 transition hover:bg-indigo-700 disabled:opacity-50"
         >
           {loading ? (
             <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24">

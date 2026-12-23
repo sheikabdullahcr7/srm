@@ -1,326 +1,560 @@
 "use client";
 
 import { BillingRecord } from "@/types/billing";
-import { useEffect, useState } from "react";
+import { parseDate } from "@/lib/date";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+/* ────────── Print sizes ────────── */
+
+type PrintSize = "80mm" | "58mm";
+
+const SIZE_STORAGE_KEY = "srm-bill-print-size-v5";
+const DEFAULT_SIZE: PrintSize = "80mm";
+
+const PRINT_SIZES: { value: PrintSize; label: string; font: string }[] = [
+  { value: "80mm", label: "80mm", font: "12pt" },
+  { value: "58mm", label: "58mm", font: "9.5pt" },
+];
+
+function readStoredSize(): PrintSize {
+  if (typeof window === "undefined") return DEFAULT_SIZE;
+  try {
+    const stored = window.localStorage.getItem(SIZE_STORAGE_KEY);
+    return PRINT_SIZES.some((s) => s.value === stored) ? (stored as PrintSize) : DEFAULT_SIZE;
+  } catch {
+    return DEFAULT_SIZE;
+  }
+}
+
+/* ────────── Formatting ────────── */
+
+/** DD/MM/YYYY, or a dotted blank when the date is missing/unparseable. */
 function formatDate(dateStr: string) {
-  if (!dateStr) return "......................";
-  return new Date(dateStr).toLocaleDateString("en-IN", {
+  if (!dateStr) return "";
+  const date = parseDate(dateStr);
+  if (!date) return "";
+  return date.toLocaleDateString("en-GB", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
   });
 }
 
-function formatCurrency(amount: number) {
-  return `₹${amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
-}
-
-/* ────────── Print formats ────────── */
-
-type RollMode = "roll58" | "roll80" | "roll100";
-type PrintMode = RollMode | "a6";
-
-/* v3: v2 defaulted every terminal to 58mm, but the shop prints 80mm rolls,
-   100mm labels and A6 bills — so 80mm is the default now and the chosen roll
-   length is remembered per format (a 297mm length must never leak into a
-   152mm label job). */
-const MODE_STORAGE_KEY = "srm-bill-print-mode-v3";
-const LENGTH_STORAGE_KEY = "srm-bill-print-lengths-v1";
-const DEFAULT_MODE: PrintMode = "roll80";
-
-const PRINT_MODES: { value: PrintMode; label: string }[] = [
-  { value: "roll80", label: "80mm" },
-  { value: "roll100", label: "100mm" },
-  { value: "a6", label: "A6 Bill" },
-  { value: "roll58", label: "58mm" },
-];
-
-/** Page height in mm chosen for each format ("auto" = let the dialog decide). */
-type LengthMap = Record<PrintMode, string>;
-
-/**
- * Every width-dependent value for the roll receipt lives here, so adding another
- * paper size is a single entry — no CSS edits.
- *
- * `paper`   page box width = the width of a paper form the installed driver
- *           really offers, so Chromium prints at 100% instead of rescaling.
- * `content` width the driver can put ink on. A thermal head cannot reach the
- *           outer millimetres of the roll and quietly drops anything drawn
- *           there, so the receipt is sized to `content` and pushed in by
- *           `inset` — slack on both edges instead of a clipped edge.
- * `inset`   left offset of the receipt on the paper. It is deliberately NOT
- *           centred: a centre offset combined with the driver's own margin is
- *           what cut the right edge before.
- *
- * The numbers come from the printers' own drivers:
- *   EPSON TM-T82X (EA6MDLTMT203.GPD, 73080 units = 1in)
- *     58mm form → 58.00mm paper, 52.55mm printable starting 2.50mm in
- *     80mm form → 80.00mm paper, 72.24mm printable starting 3.81mm in
- *   TSC TE244 (4in media = 101.6mm labels, 104mm print head)
- */
-interface RollSpec {
-  paper: string;
-  content: string;
-  inset: string;
-  label: string;
-  body: string;
-  shop: string;
-  pad: string;
-  /** page heights offered for this format; the first entry is the default */
-  lengths: string[];
-  /** what to pick in the print dialog for this format */
-  paperHint: string;
-}
-
-const ROLL_SPEC: Record<RollMode, RollSpec> = {
-  roll58: {
-    paper: "58",
-    content: "51", // 52.55mm printable → 0.5mm slack on each edge
-    inset: "3.5",
-    label: "15mm",
-    body: "7.5pt",
-    shop: "11pt",
-    pad: "1.5mm 1mm 3mm",
-    lengths: ["297", "210", "auto"],
-    paperHint: "Roll Paper 58 × 297 mm",
-  },
-  roll80: {
-    paper: "80",
-    content: "71", // 72.24mm printable → 0.55mm slack on each edge
-    inset: "4.5",
-    label: "20mm",
-    body: "10.5pt",
-    shop: "12.5pt",
-    pad: "2.5mm 1.5mm 4mm",
-    lengths: ["297", "210", "auto"],
-    paperHint: "Roll Paper 80 × 297 mm",
-  },
-  roll100: {
-    paper: "100",
-    content: "90", // 5mm slack each side on a 101.6mm / 104mm label
-    inset: "5",
-    label: "26mm",
-    body: "9.5pt",
-    shop: "14pt",
-    pad: "3mm 2mm 5mm",
-    lengths: ["152", "auto"],
-    paperHint: "4 × 6 in label (102 × 152 mm)",
-  },
-};
-
-function isRollMode(mode: PrintMode): mode is RollMode {
-  return mode === "roll58" || mode === "roll80" || mode === "roll100";
-}
-
-/** Page heights the current format is allowed to print at. */
-function modeLengths(mode: PrintMode): string[] {
-  return isRollMode(mode) ? ROLL_SPEC[mode].lengths : ["148"];
-}
-
-function defaultLengths(): LengthMap {
+/** Rupees and paise in the two receipt columns. */
+function splitAmount(amount: number) {
+  const value = Number(amount || 0);
+  const rupees = Math.floor(Math.abs(value));
+  const paise = Math.round((Math.abs(value) - rupees) * 100);
   return {
-    roll58: ROLL_SPEC.roll58.lengths[0],
-    roll80: ROLL_SPEC.roll80.lengths[0],
-    roll100: ROLL_SPEC.roll100.lengths[0],
-    a6: "148",
+    rs: `${value < 0 ? "-" : ""}${rupees.toLocaleString("en-IN")}`,
+    ps: paise === 100 ? "00" : String(paise).padStart(2, "0"),
   };
 }
 
-function readStoredMode(): PrintMode {
-  if (typeof window === "undefined") return DEFAULT_MODE;
-  let stored: string | null = null;
-  try {
-    stored = window.localStorage.getItem(MODE_STORAGE_KEY);
-  } catch {
-    return DEFAULT_MODE;
-  }
-  return PRINT_MODES.some((m) => m.value === stored) ? (stored as PrintMode) : DEFAULT_MODE;
-}
+/* ────────── Receipt ────────── */
 
-/** Stored lengths are per format and validated, so a stale value can never be
- *  sent to a printer that does not have that paper form loaded. */
-function readStoredLengths(): LengthMap {
-  const lengths = defaultLengths();
-  if (typeof window === "undefined") return lengths;
-  try {
-    const raw = window.localStorage.getItem(LENGTH_STORAGE_KEY);
-    if (!raw) return lengths;
-    const stored = JSON.parse(raw) as Partial<LengthMap>;
-    (Object.keys(lengths) as PrintMode[]).forEach((mode) => {
-      const value = stored[mode];
-      if (typeof value === "string" && modeLengths(mode).includes(value)) lengths[mode] = value;
-    });
-  } catch {
-    /* ignore unreadable/invalid storage */
-  }
-  return lengths;
-}
-
-/* ────────── Roll receipt (58mm / 80mm / 100mm) ────────── */
-
-function ReceiptRow({ label, value }: { label: string; value?: string }) {
+function DetailLine({ label, value }: { label: string; value?: string }) {
+  if (!value) return null;
   return (
-    <div className="roll-row">
-      <span className="roll-k">{label}</span>
-      <span className="roll-colon">:</span>
-      <span className="roll-v">{value || "-"}</span>
+    <div className="rc-extra-line">
+      <span className="rc-line-label">{label} :</span>
+      <span className="rc-line-value">{value}</span>
     </div>
   );
 }
 
-function ReceiptAmount({
+function DatePair({ received, delivery }: { received?: string; delivery?: string }) {
+  if (!received && !delivery) return null;
+  return (
+    <div className="rc-extra-line rc-extra-pair">
+      {received && (
+        <span className="rc-pair">
+          <span className="rc-line-label">RECEIVED :</span>
+          <span className="rc-line-value">{received}</span>
+        </span>
+      )}
+      {delivery && (
+        <span className="rc-pair">
+          <span className="rc-line-label">DELIVERY :</span>
+          <span className="rc-line-value">{delivery}</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function AmountRow({
   label,
-  value,
-  balance,
+  amount,
+  total,
+  bold,
 }: {
   label: string;
-  value: string;
-  balance?: boolean;
+  amount: number;
+  total?: boolean;
+  bold?: boolean;
 }) {
+  const { rs, ps } = splitAmount(amount);
+  if (total) {
+    return (
+      <div className="rc-grid rc-total-row">
+        <span className="rc-total-left">
+          <span className="rc-eoe">E &amp;OE</span>
+          <span className="rc-total-label">{label}</span>
+        </span>
+        <div className="rc-amt">{rs}</div>
+        <div className="rc-amt rc-paise">{ps}</div>
+      </div>
+    );
+  }
   return (
-    <div className={`roll-row roll-amt${balance ? " roll-balance" : ""}`}>
-      <span className="roll-k">{label}</span>
-      <span className="roll-colon">:</span>
-      <span className="roll-v">{value}</span>
+    <div className={`rc-grid rc-item-row${bold ? " rc-item-bold" : ""}`}>
+      <span className="rc-row-label">{label}</span>
+      <div className="rc-amt">{rs}</div>
+      <div className="rc-amt rc-paise">{ps}</div>
     </div>
   );
 }
 
-function RollReceipt({ record }: { record: BillingRecord }) {
+function Receipt({ record }: { record: BillingRecord }) {
   const refunded = Number(record.returnedAmount || 0);
+  const showBalance = Number(record.balance || 0) !== 0 || refunded === 0;
 
   return (
-    <div className="receipt-roll">
-      {/* Header */}
-      <div className="roll-center roll-shop">SRM ELECTRONICS</div>
-      <div className="roll-center roll-tamil roll-addr">
-        சாந்தநாதபுரம் 7-ம் வீதி,
-        <br />
-        புதுக்கோட்டை - 622 001.
+    <div className="rc-copy">
+      {/* Contact strip */}
+      <div className="rc-top">
+        <div className="rc-cell rc-shop-number">94434 88230</div>
+        <div className="rc-doc-title">SERVICE BILL</div>
+        <div className="rc-cell rc-cell-right rc-shop-number">82201 67722</div>
       </div>
-      <div className="roll-center roll-sub">SRM சர்வீஸ் சென்டர்</div>
-      <div className="roll-center roll-cell">Cell : 8220167722 / 94434 88230</div>
 
-      <div className="roll-sep" />
-
-      {/* Serial & date */}
-      <div className="roll-row">
-        <span className="roll-k">Bill No</span>
-        <span className="roll-colon">:</span>
-        <span className="roll-v roll-bold">{record.billingName}</span>
+      {/* Shop identity */}
+      <div className="rc-brand">
+        <div className="rc-name">SRM எலக்ட்ரானிக்ஸ்</div>
+        <div className="rc-tagline">SRM சர்வீஸ் சென்டர்</div>
       </div>
-      <ReceiptRow label="Date" value={formatDate(record.createdAt)} />
+      <div className="rc-address">
+        சாந்தநாதபுரம் 7-ம் வீதி, புதுக்கோட்டை - 622 001.
+      </div>
 
-      <div className="roll-sep" />
+      {/* Bill number & date */}
+      <div className="rc-meta">
+        <div className="rc-meta-group">
+          <span className="rc-meta-label">No.</span>
+          <span className="rc-no-value">{record.billingName}</span>
+        </div>
+        <div className="rc-meta-group">
+          <span className="rc-meta-label">Date :</span>
+          <span className="rc-date-value">{formatDate(record.createdAt)}</span>
+        </div>
+      </div>
 
-      {/* Job details */}
-      <ReceiptRow label="Customer" value={record.customerName} />
-      <ReceiptRow label="Phone" value={record.customerNumber} />
-      <ReceiptRow label="Product" value={record.product} />
-      {record.category === "Mobile" && record.imeiNumber && (
-        <ReceiptRow label="IMEI" value={record.imeiNumber} />
-      )}
-      <ReceiptRow label="Desc" value={record.description} />
-      {record.technician && <ReceiptRow label="Technician" value={record.technician} />}
-      <ReceiptRow label="Start" value={formatDate(record.startDate)} />
-      {record.deliveryDate && <ReceiptRow label="Delivery" value={formatDate(record.deliveryDate)} />}
+      {/* Customer */}
+      <div className="rc-name-row">
+        <span className="rc-name-label">Name</span>
+        <span className="rc-name-value">{record.customerName}</span>
+        {record.customerNumber && (
+          <span className="rc-tel rc-tel-inline">
+            <span className="rc-tel-icon" aria-label="Telephone">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+              </svg>
+            </span>
+            <span className="rc-tel-number">{record.customerNumber}</span>
+          </span>
+        )}
+      </div>
 
-      <div className="roll-sep" />
+      {/* Product heading with amount columns */}
+      <div className="rc-grid rc-provider-row">
+        <div className="rc-service-line">
+          <span className="rc-service-label">PRODUCT</span>
+          <span className="rc-service-value">
+            {record.product}
+            {record.category ? ` · ${record.category}` : ""}
+          </span>
+        </div>
+        <div className="rc-head">Rs.</div>
+        <div className="rc-head">Ps.</div>
+      </div>
+
+      <DetailLine label="IMEI" value={record.imeiNumber} />
+      <DetailLine label="REQUEST" value={record.description} />
+      <DetailLine label="TECHNICIAN" value={record.technician} />
+      <DatePair
+        received={record.startDate ? formatDate(record.startDate) : undefined}
+        delivery={record.deliveryDate ? formatDate(record.deliveryDate) : undefined}
+      />
 
       {/* Amounts */}
-      <ReceiptAmount label="Total" value={formatCurrency(record.totalAmount)} />
-      <ReceiptAmount label="Advance" value={formatCurrency(record.advance)} />
-      <ReceiptAmount label="Balance" value={formatCurrency(record.balance)} balance />
-      {refunded > 0 && <ReceiptAmount label="Refunded" value={formatCurrency(refunded)} />}
+      <AmountRow label="SERVICE CHARGE" amount={record.totalAmount} />
+      <AmountRow label="ADVANCE PAID" amount={record.advance} />
+      {refunded > 0 && <AmountRow label="REFUNDED" amount={refunded} />}
+      {showBalance && <AmountRow label="BALANCE DUE" amount={record.balance} total />}
 
-      <div className="roll-sep" />
-
-      {/* Footer */}
-      <div className="roll-center roll-bold">நேரம் : 10-30 A.M. to 7-00 P.M.</div>
-      <div className="roll-center roll-tamil roll-footer-tamil">
-        கண்டிப்பாக 30 நாட்களுக்குள் டெலிவரி
-        <br />
-        வாங்காவிட்டால் நிர்வாகம் பொறுப்பல்ல.
+      {/* Footer note: two lines, the warning ending beside the hours */}
+      <div className="rc-footer">
+        <div className="rc-footer-line">30 நாட்களுக்குள் டெலிவரி வாங்காவிட்டால்</div>
+        <div className="rc-footer-line">
+          நிர்வாகம் பொறுப்பல்ல.{"  "}நேரம் : 10-30 A.M. to 7-00 P.M.
+        </div>
       </div>
     </div>
   );
 }
 
-/**
- * Roll receipt stylesheet. Built from the paper spec so the on-screen preview
- * and the print rules always agree on the width.
- */
-function rollCss(mode: RollMode, paperLength: string) {
-  const spec = ROLL_SPEC[mode];
-  // Chromium drops an invalid `@page { size: 58mm auto }` outright (leaving the
-  // driver default), so "auto" omits the descriptor and lets the paper picked in
-  // the print dialog drive the page box while the height follows the content.
-  const pageRule =
-    paperLength === "auto"
-      ? "      /* page size comes from the printer's paper selection */\n      margin: 0;"
-      : `      size: ${spec.paper}mm ${paperLength}mm;\n      margin: 0;`;
+/* ────────── Stylesheet ────────── */
+
+function receiptCss(size: PrintSize, fontSize: string, pageHeightMm: number | null) {
   return `
-  /* ── On-screen receipt preview (matches the printed output) ── */
-  @media screen {
-    .roll-wrap {
-      background: #fff;
-      border-radius: 8px;
-      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.4);
-      max-height: 90vh;
-      overflow-y: auto;
-    }
+  .receipt-stage {
+    display: flex;
+    justify-content: center;
+    padding: 0;
   }
 
-  .receipt-roll {
-    width: ${spec.content}mm;
-    max-width: ${spec.content}mm;
-    box-sizing: border-box;
+  .rc-sheet {
+    --rc-ink: #000;
+    width: ${size};
+    max-width: 100%;
     background: #fff;
-    color: #000;
-    font-family: "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: ${spec.body};
-    line-height: 1.4;
-    padding: ${spec.pad};
+    color: var(--rc-ink);
+    font-family: "Noto Sans Tamil", Latha, "Nirmala UI", Arial, sans-serif;
+    font-size: ${fontSize};
+    line-height: 1.2;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .receipt-roll .roll-center { text-align: center; }
-  .receipt-roll .roll-bold { font-weight: 700; }
-  .receipt-roll .roll-shop {
-    font-size: ${spec.shop};
-    font-weight: 900;
-    letter-spacing: 0.3px;
+  .rc-sheet[data-print="screen"] { box-shadow: 0 8px 24px rgba(15, 23, 42, 0.35); }
+  .rc-copy {
+    --rc-rs: 10mm;
+    --rc-ps: 6.5mm;
+    border: 0.45mm solid var(--rc-ink);
+    background: #fff;
+    color: var(--rc-ink);
+    break-inside: avoid;
   }
-  .receipt-roll .roll-sub {
-    font-family: "Noto Sans Tamil", "Nirmala UI", sans-serif;
-    font-size: ${spec.body};
-    font-weight: 700;
-    margin-top: 1mm;
-  }
-  .receipt-roll .roll-tamil {
-    font-family: "Noto Sans Tamil", "Nirmala UI", sans-serif;
-    font-size: calc(${spec.body} - 0.5pt);
-    line-height: 1.5;
-  }
-  .receipt-roll .roll-addr { margin-top: 1mm; }
-  .receipt-roll .roll-cell { margin-top: 1mm; font-size: calc(${spec.body} - 0.5pt); }
-  .receipt-roll .roll-footer-tamil { margin-top: 0.6mm; }
-  .receipt-roll .roll-sep { border-top: 1px dashed #000; margin: 1.6mm 0; }
-  .receipt-roll .roll-row { display: flex; align-items: flex-start; }
-  .receipt-roll .roll-k { flex: 0 0 ${spec.label}; }
-  .receipt-roll .roll-colon { flex: 0 0 3mm; }
-  .receipt-roll .roll-v { flex: 1 1 auto; min-width: 0; word-break: break-word; }
-  .receipt-roll .roll-amt .roll-v { text-align: right; font-weight: 700; }
-  .receipt-roll .roll-balance { font-size: calc(${spec.body} + 2pt); font-weight: 900; }
+  .rc-copy + .rc-copy { margin-top: 4mm; }
 
-  /* ── Print: one receipt per page, sized to the printable width ── */
+  .rc-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.8mm;
+    padding: 1mm 1.3mm 0.9mm;
+    border-bottom: 0.3mm solid var(--rc-ink);
+  }
+  .rc-cell {
+    font-size: 0.56em;
+    font-weight: 800;
+    line-height: 1.05;
+    white-space: nowrap;
+    letter-spacing: -0.01em;
+  }
+  .rc-cell.rc-shop-number {
+    font-size: 0.86em;
+    font-weight: 900;
+    letter-spacing: -0.01em;
+    font-variant-numeric: tabular-nums;
+  }
+  .rc-cell-right { text-align: right; }
+  .rc-doc-title {
+    font-size: 0.66em;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    text-align: center;
+    white-space: nowrap;
+    border-bottom: 0.25mm solid var(--rc-ink);
+    padding-bottom: 0.15mm;
+    line-height: 1.1;
+  }
+
+  .rc-brand { padding: 1.1mm 0.8mm 0.9mm; text-align: center; }
+  .rc-tagline { font-size: 0.64em; font-weight: 700; line-height: 1.15; }
+  .rc-name {
+    font-size: 1.58em;
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    line-height: 1.06;
+    margin-top: 0.2mm;
+    white-space: nowrap;
+  }
+  .rc-address {
+    text-align: center;
+    font-weight: 700;
+    font-size: 0.62em;
+    line-height: 1.28;
+    letter-spacing: 0.005em;
+    padding: 0.9mm 1.2mm;
+    border-top: 0.3mm solid var(--rc-ink);
+  }
+
+  .rc-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 2mm;
+    padding: 1mm 1.4mm 0.8mm;
+    border-bottom: 0.3mm solid var(--rc-ink);
+  }
+  .rc-meta-group {
+    display: flex;
+    align-items: baseline;
+    gap: 0.8mm;
+    min-width: 0;
+  }
+  .rc-meta-group:last-child { justify-content: flex-end; }
+  .rc-meta-label { font-size: 0.66em; font-weight: 700; white-space: nowrap; }
+  .rc-no-value {
+    font-size: 1.2em;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    padding: 0.2mm 0.8mm 0.5mm;
+    min-width: 18mm;
+    font-variant-numeric: tabular-nums;
+  }
+  .rc-date-value, .rc-no-value { border-bottom: 0.25mm dotted var(--rc-ink); }
+  .rc-date-value {
+    font-size: 0.76em;
+    font-weight: 700;
+    line-height: 1.1;
+    padding: 0 0.6mm 0.5mm;
+    min-width: 20mm;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rc-name-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 1mm;
+    padding: 0.9mm 1.4mm 0.6mm;
+    border-bottom: 0.3mm solid var(--rc-ink);
+  }
+  .rc-name-label { font-size: 0.78em; font-weight: 800; white-space: nowrap; }
+  .rc-name-value {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 4.6mm;
+    font-size: 1.2em;
+    font-weight: 800;
+    line-height: 1.1;
+    padding: 0 0.6mm 0.4mm;
+    border-bottom: 0.25mm dotted var(--rc-ink);
+    overflow-wrap: anywhere;
+  }
+
+  .rc-extra-line {
+    padding: 0.8mm 1.4mm;
+    font-size: 0.84em;
+    font-weight: 700;
+    line-height: 1.25;
+    border-bottom: 0.25mm solid var(--rc-ink);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .rc-line-label {
+    font-size: 0.95em;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    margin-right: 1.2mm;
+  }
+  .rc-line-value { font-weight: 800; }
+
+  /* RECEIVED and DELIVERY share one row */
+  .rc-extra-pair {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2mm;
+    white-space: nowrap;
+  }
+  .rc-pair {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 1mm;
+    min-width: 0;
+  }
+  .rc-extra-pair .rc-line-label { margin-right: 0; }
+
+  .rc-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--rc-rs) var(--rc-ps);
+    align-items: stretch;
+    border-bottom: 0.3mm solid var(--rc-ink);
+  }
+  .rc-grid > * + * { border-left: 0.3mm solid var(--rc-ink); }
+
+  .rc-provider-row { min-height: 7mm; }
+  .rc-service-line {
+    display: flex;
+    align-items: baseline;
+    gap: 1.2mm;
+    min-width: 0;
+    padding: 0.75mm 0.8mm;
+  }
+  .rc-service-label {
+    font-size: 0.72em;
+    font-weight: 900;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .rc-service-value {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 0.78em;
+    font-weight: 800;
+    line-height: 1.15;
+    text-transform: uppercase;
+  }
+  .rc-head {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.62em;
+    font-weight: 800;
+    line-height: 1;
+  }
+
+  .rc-item-row { min-height: 6mm; }
+  .rc-row-label {
+    display: flex;
+    align-items: center;
+    padding: 0.9mm 1.1mm;
+    font-size: 0.72em;
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: 0.01em;
+  }
+  .rc-item-bold .rc-row-label { font-weight: 900; }
+  .rc-amt {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+    padding: 0.6mm 0.5mm;
+    font-size: 0.88em;
+    font-weight: 800;
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .rc-paise {
+    justify-content: center;
+    padding-left: 0.25mm;
+    padding-right: 0.25mm;
+    font-size: 0.82em;
+  }
+
+  .rc-tel-row { min-height: 6mm; }
+  .rc-tel {
+    display: flex;
+    align-items: center;
+    gap: 1.2mm;
+    padding: 0.7mm 1.1mm;
+  }
+  .rc-tel-number {
+    font-size: 0.86em;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: 0.015em;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .rc-tel-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 4.2mm;
+    height: 4.2mm;
+    border: 0.3mm solid var(--rc-ink);
+    border-radius: 50%;
+    flex: 0 0 auto;
+  }
+  .rc-tel-icon svg { width: 2.7mm; height: 2.7mm; }
+  /* Phone sits on the Name row */
+  .rc-tel-inline {
+    flex: 0 0 auto;
+    gap: 0.9mm;
+    padding: 0 0.6mm 0.4mm;
+  }
+
+  .rc-total-row { min-height: 7mm; border-bottom: 0; }
+  .rc-total-left {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5mm;
+    padding: 0.9mm 1.2mm;
+  }
+  .rc-eoe { font-size: 0.55em; font-weight: 700; white-space: nowrap; }
+  .rc-total-label {
+    font-size: 0.82em;
+    font-weight: 800;
+    white-space: nowrap;
+    letter-spacing: 0.01em;
+  }
+  .rc-total-row .rc-amt {
+    font-size: 0.86em;
+    font-weight: 900;
+    letter-spacing: -0.02em;
+  }
+
+  .rc-footer {
+    text-align: center;
+    font-size: 0.58em;
+    font-weight: 700;
+    line-height: 1.3;
+    padding: 0.9mm 0.6mm;
+    white-space: pre-line;
+    border-top: 0.3mm solid var(--rc-ink);
+  }
+
+  /* 58mm roll: narrower amount columns and smaller type inside the same form */
+  .rc-sheet[data-size="58mm"] .rc-copy { --rc-rs: 8mm; --rc-ps: 5mm; }
+  .rc-sheet[data-size="58mm"] .rc-cell { font-size: 0.42em; letter-spacing: -0.04em; }
+  .rc-sheet[data-size="58mm"] .rc-cell.rc-shop-number { font-size: 0.52em; }
+  .rc-sheet[data-size="58mm"] .rc-doc-title { font-size: 0.46em; }
+  .rc-sheet[data-size="58mm"] .rc-name { font-size: 1.06em; }
+  .rc-sheet[data-size="58mm"] .rc-tagline { font-size: 0.52em; }
+  .rc-sheet[data-size="58mm"] .rc-name-value { font-size: 1.02em; }
+  .rc-sheet[data-size="58mm"] .rc-extra-line { font-size: 0.72em; }
+  .rc-sheet[data-size="58mm"] .rc-address { font-size: 0.47em; }
+  .rc-sheet[data-size="58mm"] .rc-meta { gap: 1mm; padding-left: 1mm; padding-right: 1mm; }
+  .rc-sheet[data-size="58mm"] .rc-no-value { font-size: 0.78em; min-width: 0; }
+  .rc-sheet[data-size="58mm"] .rc-date-value { font-size: 0.5em; min-width: 0; }
+  .rc-sheet[data-size="58mm"] .rc-service-value { font-size: 0.66em; }
+  .rc-sheet[data-size="58mm"] .rc-amt { font-size: 0.7em; padding-left: 0.35mm; padding-right: 0.35mm; }
+  .rc-sheet[data-size="58mm"] .rc-service-label { font-size: 0.6em; }
+  .rc-sheet[data-size="58mm"] .rc-row-label {
+    font-size: 0.6em;
+    padding-left: 0.7mm;
+    padding-right: 0.5mm;
+  }
+  .rc-sheet[data-size="58mm"] .rc-tel-number { font-size: 0.7em; }
+  .rc-sheet[data-size="58mm"] .rc-total-label { font-size: 0.64em; }
+  .rc-sheet[data-size="58mm"] .rc-total-row .rc-amt { font-size: 0.74em; }
+  .rc-sheet[data-size="58mm"] .rc-footer { font-size: 0.54em; }
+
+  /* ── Print ── */
   @media print {
+    /* Page height follows the receipt itself (like the reference receipt),
+       so a short bill does not print on a long 297mm page. */
     @page {
-${pageRule}
+      ${pageHeightMm ? `size: ${size} ${pageHeightMm}mm;` : ""}
+      margin: 0;
     }
 
-    /* Reset the document box: any inherited margin/padding/min-height shifts
-       the receipt off the paper edge and is the usual source of a trailing
-       blank page. */
     html,
     body {
       margin: 0 !important;
@@ -330,10 +564,8 @@ ${pageRule}
       background: #fff !important;
     }
 
-    /* Hide everything in body except our print root */
-    body > * {
-      display: none !important;
-    }
+    body > * { display: none !important; }
+
     #print-bill-root {
       display: block !important;
       position: static !important;
@@ -346,7 +578,6 @@ ${pageRule}
       overflow: visible !important;
     }
 
-    /* Flatten the overlay (it is only a screen positioning context) */
     #print-bill-root > div {
       position: static !important;
       display: block !important;
@@ -355,43 +586,88 @@ ${pageRule}
       backdrop-filter: none !important;
     }
 
-    .roll-wrap {
-      width: auto !important;
-      max-width: none !important;
+    /* The preview card's scroll box must not clip the sheet on paper. */
+    .receipt-card {
       max-height: none !important;
       overflow: visible !important;
-      border-radius: 0 !important;
+      padding: 0 !important;
+      background: #fff !important;
       box-shadow: none !important;
-      background: transparent !important;
+      border-radius: 0 !important;
     }
 
-    /* The receipt is pinned ${spec.inset}mm from the paper's left edge and sized to the
-       printable width, so the driver's unprintable strip eats blank paper — never
-       ink. Nothing is centred and nothing is clipped, and the height stays auto
-       so a long bill flows onto the next page instead of losing its last lines. */
-    .receipt-roll {
-      width: ${spec.content}mm !important;
-      max-width: ${spec.content}mm !important;
-      margin: 0 0 0 ${spec.inset}mm !important;
-      box-shadow: none !important;
-      border: none !important;
-      border-radius: 0 !important;
-      overflow: visible !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
+    .receipt-stage { display: block !important; }
 
-    /* The button bar is a direct child of the print root, so it needs higher
-       specificity than the '#print-bill-root > div' flatten rule above. */
-    #print-bill-root > .no-print,
-    .no-print {
-      display: none !important;
+    .rc-sheet {
+      width: ${size} !important;
+      max-width: none !important;
+      font-size: ${fontSize} !important;
+      margin: 0 !important;
+      color: #000 !important;
+      box-shadow: none !important;
+      break-after: avoid;
+      page-break-after: avoid;
     }
+    .rc-copy {
+      border-color: #000 !important;
+      margin: 0 !important;
+    }
+    .rc-copy + .rc-copy { break-before: page; margin-top: 0 !important; }
+    .rc-footer, .rc-address { background: #fff !important; color: #000 !important; }
+
+    .no-print { display: none !important; }
   }
 `;
 }
 
-/* ────────── Inline modal ────────── */
+/* ────────── Print document ────────── */
+
+/**
+ * Print only the bill. The receipt goes into its own offscreen document, so no
+ * app chrome (overlay, buttons, page background) can spill onto the paper and
+ * produce extra sheets.
+ */
+function printReceipt(sheet: HTMLElement, css: string) {
+  const markup = sheet.outerHTML.replace('data-print="screen"', 'data-print="print"');
+
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
+  frame.style.cssText =
+    "position:fixed;left:-10000px;top:0;width:420px;height:900px;border:0;";
+  document.body.appendChild(frame);
+
+  const doc = frame.contentDocument;
+  if (!doc) {
+    frame.remove();
+    return;
+  }
+
+  doc.open();
+  doc.write(
+    `<!doctype html><html><head><meta charset="utf-8"><title>Bill</title>` +
+      `<style>${css}</style></head><body>` +
+      `<div id="print-bill-root"><div class="receipt-stage">${markup}</div></div>` +
+      `</body></html>`
+  );
+  doc.close();
+
+  const run = () => {
+    try {
+      frame.contentWindow?.focus();
+      frame.contentWindow?.print();
+    } catch {
+      /* printing unavailable */
+    }
+    setTimeout(() => frame.remove(), 2000);
+  };
+
+  const fonts = doc.fonts?.ready;
+  if (fonts) fonts.then(() => setTimeout(run, 80)).catch(() => setTimeout(run, 80));
+  else setTimeout(run, 150);
+}
+
+/* ────────── Modal ────────── */
 
 interface Props {
   record: BillingRecord;
@@ -399,9 +675,28 @@ interface Props {
 }
 
 export function PrintBillModal({ record, onClose }: Props) {
-  const [mode, setMode] = useState<PrintMode>(readStoredMode);
-  const [lengths, setLengths] = useState<LengthMap>(readStoredLengths);
-  const paperLength = lengths[mode];
+  const [size, setSize] = useState<PrintSize>(readStoredSize);
+  const font = PRINT_SIZES.find((s) => s.value === size)?.font ?? "12pt";
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const [pageHeightMm, setPageHeightMm] = useState<number | null>(null);
+
+  /* Size the printed page to the receipt, so paper ends with the bill. */
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const measure = () => {
+      const el = sheetRef.current;
+      if (cancelled || !el) return;
+      const px = el.getBoundingClientRect().height;
+      if (!px) return;
+      /* +3mm: keeps font/rounding differences from spilling onto a second sheet. */
+      setPageHeightMm(Math.ceil((px * 25.4) / 96) + 3);
+    };
+    measure();
+    document.fonts?.ready.then(measure).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [size, record]);
 
   useEffect(() => {
     document.body.style.overflow = "hidden";
@@ -412,141 +707,46 @@ export function PrintBillModal({ record, onClose }: Props) {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(MODE_STORAGE_KEY, mode);
+      window.localStorage.setItem(SIZE_STORAGE_KEY, size);
     } catch {
       /* ignore unavailable storage */
     }
-  }, [mode]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LENGTH_STORAGE_KEY, JSON.stringify(lengths));
-    } catch {
-      /* ignore unavailable storage */
-    }
-  }, [lengths]);
-
-  const handlePrint = () => {
-    window.print();
-  };
-
-  const setPaperLength = (value: string) => {
-    setLengths((prev) => ({ ...prev, [mode]: value }));
-  };
-
-  const lengthOptions = modeLengths(mode);
+  }, [size]);
 
   return (
     <>
-      {/* ── Overlay ── */}
       <div
-        className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4"
         onClick={onClose}
       >
-        {isRollMode(mode) ? (
-          <div className="roll-wrap" onClick={(e) => e.stopPropagation()}>
-            <RollReceipt record={record} />
-          </div>
-        ) : (
-          /* ── Bill card (A6) ── */
-          <div
-            className="bill-print-card bg-white rounded-lg shadow-2xl max-w-[700px] w-full max-h-[90vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header contacts */}
-            <div className="bill-header flex justify-between text-sm font-semibold text-[#1a1a6e] px-8 pt-5">
-              <span>Cell : 8220167722</span>
-              <span>Cell : 94434 88230</span>
-            </div>
-
-            {/* Title */}
-            <div className="bill-title bg-[#1a1a6e] text-white text-center py-2 px-5 text-2xl font-black tracking-widest mt-2">
-              SRM Electronics
-            </div>
-
-            {/* Address Tamil */}
-            <p className="bill-address-tamil text-center text-sm text-[#1a1a6e] mt-2 leading-relaxed font-['Noto_Sans_Tamil',sans-serif]">
-              சாந்தநாதபுரம் 7-ம் வீதி, புதுக்கோட்டை - 622 001.
-            </p>
-
-            {/* Address English */}
-            <p className="bill-address-en text-center text-sm font-bold text-[#1a1a6e] mb-4">
-              SRM சர்வீஸ் சென்டர்
-            </p>
-
-            {/* Serial & Date */}
-            <div className="bill-serial flex justify-between items-center mx-8 mb-4 text-sm font-semibold text-[#1a1a6e]">
-              <span>S.No. <span className="font-black text-base">{record.billingName}</span></span>
-              <span>Date : {formatDate(record.createdAt)}</span>
-            </div>
-
-            {/* Fields */}
-            <div className="bill-fields mx-8 mb-5">
-              <BillField label="Customer Name" value={record.customerName} />
-              <BillField label="Phone Number" value={record.customerNumber} />
-              <BillField label="Product Name" value={record.product} />
-              {record.category === "Mobile" && record.imeiNumber && (
-                <BillField label="IMEI Number" value={record.imeiNumber} />
-              )}
-              <BillField label="Product Description" value={record.description} />
-              {record.technician && <BillField label="Technician" value={record.technician} />}
-              <BillField label="Start Date" value={formatDate(record.startDate)} />
-              {record.deliveryDate && <BillField label="Delivery Date" value={formatDate(record.deliveryDate)} />}
-              <BillField label="Total / Expense" value={formatCurrency(record.totalAmount)} bold />
-              <BillField label="Advance" value={formatCurrency(record.advance)} bold />
-              <BillField label="Balance" value={formatCurrency(record.balance)} bold />
-              {Number(record.returnedAmount || 0) > 0 && (
-                <BillField label="Refunded" value={formatCurrency(record.returnedAmount || 0)} />
-              )}
-            </div>
-
-            {/* Divider */}
-            <hr className="bill-divider border-t-2 border-[#1a1a6e] mx-8 mb-2" />
-
-            {/* Footer */}
-            <div className="bill-footer text-center text-sm text-[#1a1a6e] leading-relaxed pb-5 px-8 pt-2">
-              <p className="bill-footer-time font-bold mb-2">நேரம் : 10-30 A.M. to 7-00 P.M.</p>
-              <p className="bill-footer-tamil font-['Noto_Sans_Tamil',sans-serif] text-[13px] leading-loose">
-                கண்டிப்பாக 30 நாட்களுக்குள் டெலிவரி<br />
-                வாங்காவிட்டால் நிர்வாகம் பொறுப்பல்ல.
-              </p>
+        <div
+          className="receipt-card bg-slate-100 rounded-xl shadow-2xl max-h-[88vh] overflow-auto p-3 sm:p-5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="receipt-stage">
+            <div className="rc-sheet" data-print="screen" data-size={size} ref={sheetRef}>
+              <Receipt record={record} />
             </div>
           </div>
-        )}
+        </div>
       </div>
 
-      {/* ── Print buttons ── */}
-      <div className="no-print fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] flex flex-col items-center gap-2 px-2 w-full max-w-2xl">
+      <div className="no-print fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-[60] flex flex-col items-center gap-2 px-2 w-full max-w-2xl">
         <p className="text-[11px] leading-snug text-center text-white bg-black/70 rounded-lg px-3 py-1.5 max-w-md">
-          {isRollMode(mode) ? (
-            <>
-              Pick paper <span className="font-semibold">{ROLL_SPEC[mode].paperHint}</span>, Margins{" "}
-              <span className="font-semibold">None</span>, Headers &amp; footers{" "}
-              <span className="font-semibold">off</span>, Scale{" "}
-              <span className="font-semibold">100%</span>. The receipt is printed{" "}
-              {ROLL_SPEC[mode].content}mm wide, {ROLL_SPEC[mode].inset}mm in from the paper edge,
-              so the outer strip stays blank instead of being cut.
-            </>
-          ) : (
-            <>
-              Pick paper <span className="font-semibold">A6 (105 × 148 mm)</span>, Margins{" "}
-              <span className="font-semibold">None</span>, Headers &amp; footers{" "}
-              <span className="font-semibold">off</span>, Scale{" "}
-              <span className="font-semibold">100%</span> and Background graphics{" "}
-              <span className="font-semibold">on</span> (the navy header needs it). The card sits
-              5.5mm in from every edge.
-            </>
-          )}
+          Pick paper <span className="font-semibold">Roll {size}</span>, Margins{" "}
+          <span className="font-semibold">None</span>, Headers &amp; footers{" "}
+          <span className="font-semibold">off</span>, Scale{" "}
+          <span className="font-semibold">100%</span>.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3">
           <div className="flex items-center bg-white rounded-full shadow-lg border p-1">
-            {PRINT_MODES.map((opt) => (
+            {PRINT_SIZES.map((opt) => (
               <button
                 key={opt.value}
-                onClick={() => setMode(opt.value)}
-                aria-pressed={mode === opt.value}
-                className={`px-3.5 py-2 rounded-full text-sm font-semibold transition ${
-                  mode === opt.value
+                onClick={() => setSize(opt.value)}
+                aria-pressed={size === opt.value}
+                className={`px-4 py-2 rounded-full text-sm font-semibold transition ${
+                  size === opt.value
                     ? "bg-[#1a1a6e] text-white"
                     : "text-gray-600 hover:bg-gray-100"
                 }`}
@@ -555,215 +755,30 @@ export function PrintBillModal({ record, onClose }: Props) {
               </button>
             ))}
           </div>
-          {isRollMode(mode) && lengthOptions.length > 1 && (
-            <label className="flex items-center gap-2 bg-white rounded-full shadow-lg border px-4 py-2 text-sm font-semibold text-gray-600">
-              Length
-              <select
-                value={paperLength}
-                onChange={(e) => setPaperLength(e.target.value)}
-                className="bg-transparent font-semibold text-[#1a1a6e] outline-none"
-              >
-                {lengthOptions.map((len) => (
-                  <option key={len} value={len}>
-                    {len === "auto" ? "Auto (dialog paper)" : `${len} mm`}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <button
-            onClick={handlePrint}
+            onClick={() => {
+              const sheet = sheetRef.current;
+              if (sheet) printReceipt(sheet, receiptCss(size, font, pageHeightMm));
+            }}
             className="bg-[#1a1a6e] text-white px-8 py-3 rounded-full font-semibold shadow-lg hover:bg-[#2525a0] transition text-base"
           >
-            🖨️ Print
+            Print
           </button>
           <button
             onClick={onClose}
             className="bg-white text-gray-700 px-6 py-3 rounded-full font-semibold shadow-lg hover:bg-gray-100 transition border text-base"
           >
-            ✕ Close
+            Close
           </button>
         </div>
       </div>
 
-      {isRollMode(mode) ? (
-        <style>{rollCss(mode, paperLength)}</style>
-      ) : (
-        <style>{A6_PRINT_CSS}</style>
-      )}
+      <style>{receiptCss(size, font, pageHeightMm)}</style>
     </>
   );
 }
 
-/* ── Single field row (A6 bill) ── */
-function BillField({
-  label,
-  value,
-  bold,
-}: {
-  label: string;
-  value?: string;
-  bold?: boolean;
-}) {
-  return (
-    <div className="bill-field flex items-center text-[15px] text-[#1a1a6e]">
-      <span className={`bill-field-label min-w-[165px] shrink-0 ${bold ? "font-bold" : "font-semibold"}`}>
-        {label}
-      </span>
-      <span className="font-bold mx-2">:</span>
-      <span
-        className={`bill-field-value flex-1 border-b-2 border-dotted border-[#1a1a6e] pl-1 min-h-[20px] ${
-          bold ? "font-bold text-[15px]" : ""
-        }`}
-      >
-        {value || "......................"}
-      </span>
-    </div>
-  );
-}
-
-const A6_PRINT_CSS = `
-  @media print {
-    @page {
-      size: 105mm 148mm;
-      margin: 0;
-    }
-
-    /* Reset the document box so no inherited margin/min-height can push the card
-       onto a second, blank page. */
-    html,
-    body {
-      margin: 0 !important;
-      padding: 0 !important;
-      height: auto !important;
-      min-height: 0 !important;
-      background: #fff !important;
-    }
-
-    /* Hide everything in body except our print root */
-    body > * {
-      display: none !important;
-    }
-    #print-bill-root {
-      display: block !important;
-      position: static !important;
-      width: 105mm !important;
-      height: auto !important;
-      min-height: 0 !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      overflow: visible !important;
-    }
-
-    /* The overlay is just positioning context — flatten it */
-    #print-bill-root > div {
-      position: static !important;
-      background: none !important;
-      backdrop-filter: none !important;
-      width: 100% !important;
-      height: auto !important;
-      display: block !important;
-      padding: 0 !important;
-    }
-
-    /* A6 is 105 x 148mm. The card is 94mm wide starting 5.5mm in from the left
-       edge, and its height is auto: a fixed 105 x 148mm box with overflow:hidden
-       (the old rules) is what cropped the border and the footer. The narrower
-       card also survives printing on the driver's 100 x 148mm postcard form or
-       on a 102mm label without losing an edge. */
-    .bill-print-card {
-      position: static !important;
-      width: 94mm !important;
-      max-width: 94mm !important;
-      height: auto !important;
-      max-height: none !important;
-      overflow: visible !important;
-      margin: 6mm 0 0 5.5mm !important;
-      padding: 0 !important;
-      display: block !important;
-      box-shadow: none !important;
-      border: 1px solid #1a1a6e !important;
-      border-radius: 0 !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-
-    .bill-header {
-      padding: 1.6mm 1.2mm 0 !important;
-    }
-    .bill-header span {
-      font-size: 8.5pt !important;
-    }
-    .bill-title {
-      font-size: 12.5pt !important;
-      padding: 1.6mm 3mm !important;
-      margin-top: 1mm !important;
-      letter-spacing: 1.2px !important;
-    }
-    .bill-address-tamil {
-      font-size: 7.5pt !important;
-      margin-top: 1.2mm !important;
-      margin-bottom: 0 !important;
-      line-height: 1.3 !important;
-    }
-    .bill-address-en {
-      font-size: 8pt !important;
-      margin-bottom: 1.6mm !important;
-    }
-    .bill-serial {
-      font-size: 8.5pt !important;
-      margin: 0 1.2mm 1.6mm !important;
-      padding: 0 1.2mm !important;
-    }
-    /* The fields flow with a fixed gap and the card height stays auto, so the
-       rows can never be squeezed out of a fixed box: a full bill still fits
-       148mm, and a longer one flows onto a second page instead of being cut. */
-    .bill-fields {
-      display: flex !important;
-      flex-direction: column !important;
-      justify-content: flex-start !important;
-      gap: 1.1mm !important;
-      margin: 0 1.2mm !important;
-      padding: 0 1.2mm !important;
-    }
-    .bill-field {
-      font-size: 8.5pt !important;
-      min-height: auto !important;
-    }
-    .bill-field-label {
-      min-width: 26mm !important;
-      font-size: 8.5pt !important;
-    }
-    .bill-field-value {
-      font-size: 8.5pt !important;
-      min-height: 3.4mm !important;
-    }
-
-    .bill-divider {
-      margin: 1.6mm 1.2mm !important;
-    }
-    .bill-footer {
-      font-size: 8pt !important;
-      padding: 1mm 1.2mm 2.4mm !important;
-    }
-    .bill-footer-time {
-      font-size: 8pt !important;
-      margin-bottom: 1.2mm !important;
-    }
-    .bill-footer-tamil {
-      font-size: 7.5pt !important;
-      line-height: 1.35 !important;
-    }
-    /* The button bar is a direct child of the print root, so it needs higher
-       specificity than the '#print-bill-root > div' flatten rule above. */
-    #print-bill-root > .no-print,
-    .no-print {
-      display: none !important;
-    }
-  }
-`;
-
-/* ── Persistent root: create once, re-render on each call ── */
+/* ────────── Persistent root: create once, re-render on each call ────────── */
 
 let _root: HTMLDivElement | null = null;
 let _reactRoot: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
@@ -777,7 +792,6 @@ function handleClose() {
 }
 
 export function printBill(record: BillingRecord) {
-  // Ensure container div exists
   if (!_root) {
     _root = document.createElement("div");
     _root.id = "print-bill-root";
@@ -785,12 +799,10 @@ export function printBill(record: BillingRecord) {
   }
 
   if (_reactRoot) {
-    // Root already created — just re-render with new record
     _reactRoot.render(<PrintBillModal record={record} onClose={handleClose} />);
     return;
   }
 
-  // First call: load React and create root once
   if (!_pendingLoad) {
     _pendingLoad = import("react-dom/client").then(({ createRoot }) => {
       if (!_root) return;

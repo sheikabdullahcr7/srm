@@ -1,12 +1,14 @@
 import OrdersTable from "@/components/OrdersTable";
+import PageHeader from "@/components/PageHeader";
 
 export default function OrdersPage() {
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Orders</h1>
-        <p className="text-gray-500 mt-1 text-sm sm:text-base">Track spare item orders and their delivery status</p>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Procurement"
+        title="Orders"
+        description="Track spare item orders and their delivery status."
+      />
       <OrdersTable />
     </div>
   );

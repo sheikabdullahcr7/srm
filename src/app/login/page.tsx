@@ -20,9 +20,12 @@ export default function LoginPage() {
       await login(email, password);
       router.push("/");
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Login failed";
-      if (message.includes("invalid-credential") || message.includes("wrong-password") || message.includes("user-not-found")) {
+      const message = err instanceof Error ? err.message : "Login failed";
+      if (
+        message.includes("invalid-credential") ||
+        message.includes("wrong-password") ||
+        message.includes("user-not-found")
+      ) {
         setError("Invalid email or password");
       } else {
         setError(message);
@@ -33,82 +36,135 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        {/* Logo / Header */}
-        <div className="text-center mb-8">
-          <div className="w-16 h-16 bg-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-lg">
-            <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
+    <div className="flex min-h-screen bg-[#f5f6fa]">
+      {/* Brand panel */}
+      <div className="relative hidden w-[46%] flex-col justify-between overflow-hidden bg-[#0f172a] p-12 lg:flex">
+        <div
+          className="pointer-events-none absolute inset-0 opacity-40"
+          style={{
+            background:
+              "radial-gradient(1000px 500px at 15% 0%, rgba(79,70,229,0.55), transparent 60%), radial-gradient(700px 400px at 100% 100%, rgba(14,165,233,0.18), transparent 55%)",
+          }}
+        />
+        <div className="relative flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white p-1.5">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/logo.png" alt="SRM Electronics" className="h-full w-full object-contain" />
           </div>
-          <h1 className="text-2xl font-bold text-gray-900">BillBook</h1>
-          <p className="text-sm text-gray-500 mt-1">SRM Service Centre</p>
+          <div>
+            <p className="text-[15px] font-semibold text-white">SRM BillBook</p>
+            <p className="text-[11px] text-slate-400">Service centre billing</p>
+          </div>
         </div>
 
-        {/* Login Card */}
-        <div className="bg-white rounded-2xl shadow-lg border border-gray-100 p-8">
-          <h2 className="text-xl font-bold text-gray-900 mb-1">Sign In</h2>
-          <p className="text-sm text-gray-500 mb-6">Enter your credentials to continue</p>
-
-          {error && (
-            <div className="mb-4 p-3 rounded-xl bg-red-50 text-red-700 border border-red-200 text-sm font-medium">
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-5">
-            <div>
-              <label htmlFor="email" className="block text-sm font-semibold text-gray-700 mb-2">
-                Email
-              </label>
-              <input
-                id="email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@srm.com"
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
-              />
-            </div>
-            <div>
-              <label htmlFor="password" className="block text-sm font-semibold text-gray-700 mb-2">
-                Password
-              </label>
-              <input
-                id="password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3.5 px-6 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white font-semibold rounded-xl shadow-md shadow-indigo-200 transition-all duration-200 flex items-center justify-center gap-2"
-            >
-              {loading ? (
-                <>
-                  <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+        <div className="relative max-w-sm">
+          <h2 className="text-[30px] font-semibold leading-tight tracking-tight text-white">
+            Billing built for the service counter.
+          </h2>
+          <p className="mt-3 text-[14px] leading-relaxed text-slate-400">
+            Create bills in seconds, keep every job tracked, and print the exact receipt your customer
+            expects.
+          </p>
+          <ul className="mt-8 space-y-3 text-[13px] text-slate-300">
+            {[
+              "Automatic or manual bill numbering",
+              "Status board for every repair job",
+              "Thermal and A6 print formats",
+            ].map((item) => (
+              <li key={item} className="flex items-center gap-2.5">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
+                  <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                   </svg>
-                  Signing in...
-                </>
-              ) : (
-                <>
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
-                  </svg>
-                  Sign In
-                </>
-              )}
-            </button>
-          </form>
+                </span>
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <p className="relative text-[11px] text-slate-500">© {new Date().getFullYear()} SRM Electronics</p>
+      </div>
+
+      {/* Sign-in form */}
+      <div className="flex flex-1 items-center justify-center px-5 py-10">
+        <div className="w-full max-w-[400px]">
+          <div className="mb-8 text-center lg:hidden">
+            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0f172a] p-2 shadow-sm">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/logo.png" alt="SRM Electronics" className="h-full w-full object-contain" />
+            </div>
+            <h1 className="text-xl font-semibold text-slate-900">SRM BillBook</h1>
+            <p className="mt-0.5 text-[13px] text-slate-500">Service centre billing</p>
+          </div>
+
+          <div className="app-card p-7 sm:p-8">
+            <h2 className="text-[22px] font-semibold tracking-tight text-slate-900">Welcome back</h2>
+            <p className="mt-1 text-[13.5px] text-slate-500">Sign in to continue to your workspace.</p>
+
+            {error && (
+              <div role="alert" className="mt-5 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3 text-[13px] font-medium text-red-700">
+                <svg className="mt-0.5 h-4 w-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                {error}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+              <div>
+                <label htmlFor="email" className="field-label">
+                  Email address
+                </label>
+                <input
+                  id="email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="admin@srm.com"
+                  autoComplete="email"
+                  className="input-field"
+                />
+              </div>
+              <div>
+                <label htmlFor="password" className="field-label">
+                  Password
+                </label>
+                <input
+                  id="password"
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  className="input-field"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm shadow-indigo-200 transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-500/25 disabled:cursor-not-allowed disabled:bg-indigo-400"
+              >
+                {loading ? (
+                  <>
+                    <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                    </svg>
+                    Signing in…
+                  </>
+                ) : (
+                  "Sign in"
+                )}
+              </button>
+            </form>
+          </div>
+
+          <p className="mt-6 text-center text-[12px] text-slate-400">
+            Accounts are created by an administrator from Staff Management.
+          </p>
         </div>
       </div>
     </div>
